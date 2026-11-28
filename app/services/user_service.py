@@ -4,6 +4,9 @@ from app.models.users import User
 from app.schemas.user_schema import UserCreate, UserUpdate
 from app.utils.crypt import get_password_hash
 from app.utils.user_file_manager import upload_image, delete_image
+from app.services.email_service import send_password_reset_email
+from app.utils.refresh import create_opaque_token, token_hash
+from app.cache.client import connection
 from fastapi import UploadFile
 
 
@@ -46,9 +49,8 @@ async def update_user(
         )
 
         if 'password' in update_data:
-            update_data['password'] = get_password_hash(
-                update_data['password']
-            )
+            await send_password_reset_link(user.id, user.email)
+            update_data.pop('password')
 
         for k, v in update_data.items():
 
@@ -62,6 +64,43 @@ async def update_user(
 
         return user
 
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def send_password_reset_link(user_id: int, email: str) -> None:
+    token = create_opaque_token()
+    await connection.setex(
+        f"password_reset:{token_hash(token)}",
+        60 * 60,
+        str(user_id),
+    )
+    send_password_reset_email(email, token)
+
+
+async def request_password_reset(db: AsyncSession, user_id: int) -> bool:
+    user = await db.get(User, user_id)
+    if not user:
+        return False
+    await send_password_reset_link(user.id, user.email)
+    return True
+
+
+async def reset_password(db: AsyncSession, token: str, password: str) -> bool:
+    token_key = f"password_reset:{token_hash(token)}"
+    user_id = await connection.getdel(token_key)
+    if not user_id:
+        return False
+
+    try:
+        user = await db.get(User, int(user_id))
+        if not user:
+            return False
+
+        user.password = get_password_hash(password)
+        await db.commit()
+        return True
     except Exception:
         await db.rollback()
         raise
