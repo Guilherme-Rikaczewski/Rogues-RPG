@@ -1,6 +1,7 @@
 from pydantic import BaseModel, EmailStr
 from datetime import datetime
 from app.schemas.types import Username, Password
+from pydantic import Field
 
 
 class UserCreate(BaseModel):
@@ -20,6 +21,17 @@ class UserUpdate(BaseModel):
     password: Password | None = None
     last_room_enter_at: datetime | None = None
     seconds_played: int | None = None
+
+
+class EmailRequest(BaseModel):
+    to_email: EmailStr
+    subject: str
+    body: str
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+    password: Password
 
 
 class UserResponse(BaseModel):
