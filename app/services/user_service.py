@@ -182,6 +182,25 @@ async def get_user(
         raise error
 
 
+async def get_user_profiles_by_ids(
+    db: AsyncSession,
+    user_ids: list[int],
+) -> list[dict]:
+    if not user_ids:
+        return []
+
+    result = await db.execute(
+        select(User.id, User.profilepic_image_url).where(
+            User.id.in_(user_ids)
+        )
+    )
+
+    return [
+        {'user_id': user_id, 'profilepic_image_url': image_url}
+        for user_id, image_url in result.all()
+    ]
+
+
 async def delete_user(
     db: AsyncSession,
     user_id: int

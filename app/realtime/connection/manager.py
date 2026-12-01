@@ -17,11 +17,11 @@ class ConnectionManager:
     ):
         self.user_profiles.setdefault(room_code, {})[user_id] = profile_image_url
 
-    def get_user_profiles(self, room_code: RoomCode) -> list[dict]:
-        return [
-            {'user_id': user_id, 'profilepic_image_url': image_url}
-            for user_id, image_url in self.user_profiles.get(room_code, {}).items()
-        ]
+    def get_connected_user_ids(self, room_code: RoomCode) -> list[int]:
+        return list(self.active_connections.get(room_code, {}).keys())
+
+    def get_user_profile(self, room_code: RoomCode, user_id: int) -> str | None:
+        return self.user_profiles.get(room_code, {}).get(user_id)
 
     async def connect(
         self,
