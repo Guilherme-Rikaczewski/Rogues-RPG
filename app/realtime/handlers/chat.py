@@ -15,9 +15,25 @@ async def handle_chat_message(
             message={
                 'event': 'message',
                 'user_id': user_id,
+                'profilepic_image_url': manager.get_user_profile(
+                    room_code,
+                    user_id,
+                ),
                 'payload': data.model_dump()
             }
         )
         return False
 
-    return True
+    await manager.broadcast(
+        room_code,
+        {
+            'event': 'message',
+            'user_id': user_id,
+            'profilepic_image_url': manager.get_user_profile(
+                room_code,
+                user_id,
+            ),
+            'payload': data.model_dump(),
+        }
+    )
+    return False

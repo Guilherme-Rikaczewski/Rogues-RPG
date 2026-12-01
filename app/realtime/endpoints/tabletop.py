@@ -11,7 +11,7 @@ from app.services.auth_service import (
     get_current_user_ws_id
 )
 from app.services.user_service import (
-    update_user, get_user
+    update_user, get_user, get_user_profiles_by_ids
 )
 from app.schemas.user_schema import (
     UserUpdate
@@ -114,13 +114,26 @@ async def tabletop_socket(
         )
 
         profile_image_url = user.profilepic_image_url if user else None
+
         manager.set_user_profile(room_code, user_id, profile_image_url)
+
+        connected_user_ids = manager.get_connected_user_ids(room_code)
+
+        room_profiles = await get_user_profiles_by_ids(db, connected_user_ids)
+
+        for profile in room_profiles:
+            manager.set_user_profile(
+                room_code,
+                profile['user_id'],
+                profile['profilepic_image_url'],
+            )
+
         await manager.send_to_user(
             room_code,
             user_id,
             {
                 'event': 'room.players',
-                'players': manager.get_user_profiles(room_code),
+                'players': room_profiles,
             }
         )
 
