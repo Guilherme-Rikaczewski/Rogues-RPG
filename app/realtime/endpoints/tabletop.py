@@ -113,12 +113,23 @@ async def tabletop_socket(
             )
         )
 
+        profile_image_url = user.profilepic_image_url if user else None
+        manager.set_user_profile(room_code, user_id, profile_image_url)
+        await manager.send_to_user(
+            room_code,
+            user_id,
+            {
+                'event': 'room.players',
+                'players': manager.get_user_profiles(room_code),
+            }
+        )
+
         await manager.broadcast(
             room_code,
             {
                 'event': 'player.join',
                 'user_id': user_id,
-                'profilepic_image_url': user.profilepic_image_url if user else None,
+                'profilepic_image_url': profile_image_url,
             }
         )
 

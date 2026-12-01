@@ -7,6 +7,21 @@ import traceback
 class ConnectionManager:
     def __init__(self):
         self.active_connections: dict[RoomCode, dict[int, WebSocket]] = {}  # type: ignore
+        self.user_profiles: dict[RoomCode, dict[int, str | None]] = {}
+
+    def set_user_profile(
+        self,
+        room_code: RoomCode,
+        user_id: int,
+        profile_image_url: str | None,
+    ):
+        self.user_profiles.setdefault(room_code, {})[user_id] = profile_image_url
+
+    def get_user_profiles(self, room_code: RoomCode) -> list[dict]:
+        return [
+            {'user_id': user_id, 'profilepic_image_url': image_url}
+            for user_id, image_url in self.user_profiles.get(room_code, {}).items()
+        ]
 
     async def connect(
         self,
@@ -43,9 +58,11 @@ class ConnectionManager:
 
         if active_websocket:
             room.pop(user_id, None)
+            self.user_profiles.get(room_code, {}).pop(user_id, None)
 
         if not room:
             self.active_connections.pop(room_code, None)
+            self.user_profiles.pop(room_code, None)
 
     async def send_to_user(
         self,
