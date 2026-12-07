@@ -35,9 +35,22 @@ from app.realtime.handlers.dice import (
     handle_dice_roll
 )
 from app.realtime.handlers.measure import handle_measure_update
-from app.realtime.handlers.text import handle_text_create, handle_text_update, handle_text_move, handle_text_delete
-from app.realtime.handlers.drawing import handle_drawing_create, handle_drawing_move, handle_drawing_delete
-from app.realtime.handlers.mask import handle_mask_create, handle_mask_delete, handle_mask_opacity
+from app.realtime.handlers.text import (
+    handle_text_create,
+    handle_text_update,
+    handle_text_move,
+    handle_text_delete
+)
+from app.realtime.handlers.drawing import (
+    handle_drawing_create,
+    handle_drawing_move,
+    handle_drawing_delete
+)
+from app.realtime.handlers.mask import (
+    handle_mask_create,
+    handle_mask_delete,
+    handle_mask_opacity
+)
 from app.realtime.handlers.background import (
     handle_change_background_settings
 )
@@ -47,10 +60,13 @@ from app.realtime.handlers.pages import (
 )
 from app.realtime.handlers.validator import validate
 from app.db.session import get_db
-import traceback
 from datetime import datetime, timezone, timedelta
 from typing import Callable
+import asyncio
+import logging
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/ws",
@@ -98,13 +114,15 @@ async def tabletop_socket(
     user_id: int = Depends(get_current_user_ws_id),
     db: AsyncSession = Depends(get_db),
 ):
-    await manager.connect(
-        room_code=room_code,
-        user_id=user_id,
-        websocket=websocket
-    )
+    connection_id = None
 
     try:
+        connection_id = await manager.connect(
+            room_code=room_code,
+            user_id=user_id,
+            websocket=websocket
+        )
+
         user = await update_user(
             db,
             user_id,
@@ -115,7 +133,7 @@ async def tabletop_socket(
 
         profile_image_url = user.profilepic_image_url if user else None
 
-        manager.set_user_profile(room_code, user_id, profile_image_url)
+        manager.set_user_profile(room_code, user_id, str(profile_image_url))
 
         connected_user_ids = manager.get_connected_user_ids(room_code)
 
@@ -202,19 +220,55 @@ async def tabletop_socket(
                 }
             )
 
-    except WebSocketDisconnect as error:
-        active_socket = True
+    except WebSocketDisconnect:
 
-        if error.reason == "Another session connected":
-            active_socket = False
+        logger.info(
+            "WebSocket disconnected | id=%s | room=%s | user=%s",
+            connection_id,
+            room_code,
+            user_id,
+        )
 
-        if active_socket:
-            manager.disconnect(
-                room_code=room_code,
-                user_id=user_id,
-                active_websocket=active_socket
+    except asyncio.CancelledError:
+        logger.warning(
+            "WebSocket task cancelled | id=%s | room=%s | user=%s",
+            connection_id,
+            room_code,
+            user_id,
+        )
+        raise
+
+    except Exception:
+
+        logger.exception(
+            "WebSocket error | id=%s | room=%s | user=%s",
+            connection_id,
+            room_code,
+            user_id,
+        )
+
+        try:
+            await websocket.close(
+                code=1011,
+                reason="Internal server error"
+            )
+        except Exception:
+            logger.exception(
+                "Failed to close WebSocket | id=%s",
+                connection_id,
             )
 
+    finally:
+        was_active = manager.disconnect(
+            room_code=room_code,
+            user_id=user_id,
+            active_websocket=websocket
+        )
+
+        if connection_id is not None:
+            manager.finish_connection(connection_id)
+
+        if was_active:
             user = await get_user(db, user_id)
             if user:
                 disconnect_datetime = datetime.now(timezone.utc)
@@ -241,19 +295,4 @@ async def tabletop_socket(
                 }
             )
 
-    except Exception:
-        manager.disconnect(
-            room_code=room_code,
-            user_id=user_id,
-            active_websocket=True
-        )
-
-        traceback.print_exc()
-
-        try:
-            await websocket.close(
-                code=1011,
-                reason="Internal server error"
-            )
-        except Exception:
             pass
