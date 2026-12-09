@@ -167,6 +167,57 @@ class ConnectionManager:
         if connection:
             await connection.websocket.send_json(message)
 
+    #  sequential asynchronous fan-out
+    # async def broadcast(
+    #     self,
+    #     room_code: RoomCode,
+    #     message: dict
+    # ):
+    #     room = self.active_connections.get(room_code)
+
+    #     if not room:
+    #         return
+
+    #     disconnected_users = {}
+    #     for user_id, connection in list(room.items()):
+    #         try:
+    #             await connection.websocket.send_json(message)
+    #         except Exception:
+    #             disconnected_users[user_id] = connection.websocket
+    #             logger.exception(
+    #                 "Failed to send WebSocket message | room=%s | user=%s",
+    #                 room_code,
+    #                 user_id,
+    #             )
+
+    #     for user_id, websocket in disconnected_users.items():
+    #         self.disconnect(
+    #             room_code,
+    #             user_id,
+    #             active_websocket=websocket
+    #         )
+
+    #  concorrente
+    async def _send_to_connection(
+        self,
+        connection: ConnectionData,
+        message: dict
+    ) -> bool:
+
+        try:
+            await connection.websocket.send_json(message)
+            return True
+
+        except Exception:
+            logger.exception(
+                "Failed to send WebSocket message | room=%s | user=%s",
+                connection.room_code,
+                connection.user_id,
+            )
+
+            return False
+
+    #  concorrente
     async def broadcast(
         self,
         room_code: RoomCode,
@@ -177,24 +228,22 @@ class ConnectionManager:
         if not room:
             return
 
-        disconnected_users = {}
-        for user_id, connection in list(room.items()):
-            try:
-                await connection.websocket.send_json(message)
-            except Exception:
-                disconnected_users[user_id] = connection.websocket
-                logger.exception(
-                    "Failed to send WebSocket message | room=%s | user=%s",
-                    room_code,
-                    user_id,
-                )
+        connections = list(room.values())
 
-        for user_id, websocket in disconnected_users.items():
-            self.disconnect(
-                room_code,
-                user_id,
-                active_websocket=websocket
-            )
+        result = await asyncio.gather(
+            *[
+                self._send_to_connection(connection, message)
+                for connection in connections
+            ]
+        )
+
+        for connection, success in zip(connections, result):
+            if not success:
+                self.disconnect(
+                    room_code=room_code,
+                    user_id=connection.user_id,
+                    active_websocket=connection.websocket
+                )
 
     def finish_connection(self, connection_id: str) -> None:
         connection = self.connection_tasks.pop(
