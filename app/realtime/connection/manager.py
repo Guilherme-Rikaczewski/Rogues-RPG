@@ -197,7 +197,7 @@ class ConnectionManager:
     #             active_websocket=websocket
     #         )
 
-    #  concorrente
+    #  Concurrent Asynchronous Fan-out
     async def _send_to_connection(
         self,
         connection: ConnectionData,
@@ -217,7 +217,7 @@ class ConnectionManager:
 
             return False
 
-    #  concorrente
+    #  Concurrent Asynchronous Fan-out
     async def broadcast(
         self,
         room_code: RoomCode,

@@ -12,4 +12,13 @@ RUN pip install --no-cache-dir --upgrade -r /code/requirements.txt
 
 COPY ./app /code/app
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+CMD [
+    "uvicorn",
+    "app.main:app",
+    "--host", "0.0.0.0",
+    "--port", "8000",
+    "--proxy-headers",
+    "--ws", "websockets",
+    "--ws-ping-interval", "20",
+    "--ws-ping-timeout", "10"
+]
