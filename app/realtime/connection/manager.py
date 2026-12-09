@@ -2,7 +2,6 @@ from fastapi import WebSocket
 from app.schemas.types import RoomCode
 from app.schemas.tabletop_schema import WebSocketMessage
 from app.schemas.connection_schema import ConnectionData
-import traceback
 import asyncio
 import logging
 import time
