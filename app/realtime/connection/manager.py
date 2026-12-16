@@ -1,7 +1,6 @@
 from fastapi import WebSocket
 from app.schemas.types import RoomCode
-from app.schemas.tabletop_schema import WebSocketMessage
-from app.schemas.connection_schema import ConnectionData
+from app.schemas.connection_schema import ConnectionDataWithQueue
 import asyncio
 import logging
 import time
@@ -11,18 +10,19 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 
+#  Manager com Producer-Consumer e controle de backpressure
 class ConnectionManager:
     def __init__(self) -> None:
         self.active_connections: dict[
             RoomCode,
             dict[
                 int,
-                ConnectionData
+                ConnectionDataWithQueue
             ]
         ] = {}
 
         # Auditoria
-        self.connection_tasks: dict[str, ConnectionData] = {}
+        self.connection_tasks: dict[str, ConnectionDataWithQueue] = {}
 
     def set_user_profile(
         self,
@@ -60,30 +60,92 @@ class ConnectionManager:
 
         return connection.profile_image_url
 
+    async def _consume_message(
+        self,
+        connection: ConnectionDataWithQueue
+    ):
+        if not connection.queue:
+            return
+
+        while True:
+            message = await connection.queue.get()
+
+            try:
+                await connection.websocket.send_json(message)
+
+            except asyncio.CancelledError:
+                raise
+
+            except Exception:
+                logger.exception(
+                    "Error sending message | id=%s | room=%s | user=%s",
+                    connection.connection_id,
+                    connection.room_code,
+                    connection.user_id,
+                )
+
+                try:
+                    await connection.websocket.close(
+                        code=1011,
+                        reason="Message delivery failed"
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to close WebSocket | id=%s",
+                        connection.connection_id,
+                    )
+
+                return
+
+            finally:
+                connection.queue.task_done()
+
+    async def _stop_consumer(
+        self,
+        connection: ConnectionDataWithQueue,
+    ):
+        if connection.consumer_task is None:
+            return
+
+        connection.consumer_task.cancel()
+
+        try:
+            await connection.consumer_task
+
+        except asyncio.CancelledError:
+            pass
+
     async def connect(
         self,
         room_code: RoomCode,
         user_id: int,
         websocket: WebSocket
     ) -> str:
+
+        await websocket.accept()
+
         room = self.active_connections.setdefault(
             room_code, {}
         )
 
         old_connection = room.get(user_id)
 
-        await websocket.accept()
-
         task = asyncio.current_task()
         connection_id = str(uuid4())
 
-        connection = ConnectionData(
+        connection = ConnectionDataWithQueue(
             websocket=websocket,
             connection_id=connection_id,
             room_code=room_code,
             user_id=user_id,
             started_at=time.monotonic(),
             task=task,
+            queue=asyncio.Queue(maxsize=200),
+            consumer_task=None
+        )
+
+        connection.consumer_task = asyncio.create_task(
+            self._consume_message(connection)
         )
 
         room[user_id] = connection
@@ -111,6 +173,8 @@ class ConnectionManager:
                 user_id,
             )
 
+            await self._stop_consumer(old_connection)
+
             try:
                 await old_connection.websocket.close(
                     code=4001,
@@ -125,7 +189,7 @@ class ConnectionManager:
 
         return connection_id
 
-    def disconnect(
+    async def disconnect(
         self,
         room_code: RoomCode,
         user_id: int,
@@ -149,13 +213,15 @@ class ConnectionManager:
         if not room:
             self.active_connections.pop(room_code, None)
 
+        await self._stop_consumer(old_connection)
+
         return True
 
     async def send_to_user(
         self,
         room_code: RoomCode,
         user_id: int,
-        message: WebSocketMessage | dict
+        message: dict
     ):
         room = self.active_connections.get(room_code)
 
@@ -165,10 +231,67 @@ class ConnectionManager:
         connection = room.get(user_id)
 
         if connection:
-            await connection.websocket.send_json(message)
+            try:
+                self._put_message_on_queue(
+                    connection, message
+                )
+            except Exception:
+                disconnected = await self.disconnect(
+                    room_code,
+                    user_id,
+                    active_websocket=connection.websocket
+                )
 
-    #  sequential asynchronous fan-out
-    async def _sequential_broadcast(
+                if disconnected:
+                    try:
+                        await connection.websocket.close(
+                            code=4001,
+                            reason="Another session connected"
+                        )
+
+                    except Exception:
+                        logger.exception(
+                            "Failed to close old WebSocket | id=%s",
+                            connection.connection_id,
+                        )
+
+    def _put_message_on_queue(
+        self,
+        connection: ConnectionDataWithQueue,
+        message: dict
+    ):
+
+        try:
+            if not connection.queue:
+                logger.exception(
+                    """"Tried to put message on a non-existent queue
+                    | room=%s | user=%s""",
+                    connection.room_code,
+                    connection.user_id,
+                )
+                raise
+
+            connection.queue.put_nowait(message)
+
+        except asyncio.QueueFull:
+            logger.warning(
+                "Connection queue is full | id=%s | room=%s | user=%s",
+                connection.connection_id,
+                connection.room_code,
+                connection.user_id,
+            )
+            raise
+
+        except Exception:
+            logger.exception(
+                "Failed to put message on queue | room=%s | user=%s",
+                connection.room_code,
+                connection.user_id,
+            )
+
+            raise
+
+    async def broadcast(
         self,
         room_code: RoomCode,
         message: dict
@@ -181,69 +304,34 @@ class ConnectionManager:
         disconnected_users = {}
         for user_id, connection in list(room.items()):
             try:
-                await connection.websocket.send_json(message)
+                self._put_message_on_queue(connection, message)
             except Exception:
-                disconnected_users[user_id] = connection.websocket
+                disconnected_users[user_id] = connection
                 logger.exception(
                     "Failed to send WebSocket message | room=%s | user=%s",
                     room_code,
                     user_id,
                 )
 
-        for user_id, websocket in disconnected_users.items():
-            self.disconnect(
+        for user_id, connection in disconnected_users.items():
+
+            disconnected = await self.disconnect(
                 room_code,
                 user_id,
-                active_websocket=websocket
+                active_websocket=connection.websocket
             )
 
-    #  Concurrent Asynchronous Fan-out
-    async def _send_to_connection(
-        self,
-        connection: ConnectionData,
-        message: dict
-    ) -> bool:
-
-        try:
-            await connection.websocket.send_json(message)
-            return True
-
-        except Exception:
-            logger.exception(
-                "Failed to send WebSocket message | room=%s | user=%s",
-                connection.room_code,
-                connection.user_id,
-            )
-
-            return False
-
-    #  Concurrent Asynchronous Fan-out
-    async def broadcast(
-        self,
-        room_code: RoomCode,
-        message: dict
-    ):
-        room = self.active_connections.get(room_code)
-
-        if not room:
-            return
-
-        connections = list(room.values())
-
-        result = await asyncio.gather(
-            *[
-                self._send_to_connection(connection, message)
-                for connection in connections
-            ]
-        )
-
-        for connection, success in zip(connections, result):
-            if not success:
-                self.disconnect(
-                    room_code=room_code,
-                    user_id=connection.user_id,
-                    active_websocket=connection.websocket
-                )
+            if disconnected:
+                try:
+                    await connection.websocket.close(
+                        code=1011,
+                        reason="Message delivery failed"
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to close WebSocket | id=%s",
+                        connection.connection_id,
+                    )
 
     def finish_connection(self, connection_id: str) -> None:
         connection = self.connection_tasks.pop(

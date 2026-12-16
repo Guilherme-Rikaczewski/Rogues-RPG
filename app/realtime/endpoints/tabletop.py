@@ -6,8 +6,7 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.room_schema import RoomCode
-# from app.realtime.connection.manager import manager
-from app.realtime.connection.fifo_manager import manager
+from app.realtime.connection.manager import manager
 from app.services.auth_service import (
     get_current_user_ws_id
 )
@@ -143,7 +142,7 @@ async def tabletop_socket(
                 {
                     'event': 'message',
                     'user_id': user_id,
-                    'payload': validated_data.model_dump()
+                    'payload': validated_data.model_dump(mode="json")
                 }
             )
 
