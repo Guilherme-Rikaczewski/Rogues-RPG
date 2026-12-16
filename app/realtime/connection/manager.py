@@ -168,34 +168,34 @@ class ConnectionManager:
             await connection.websocket.send_json(message)
 
     #  sequential asynchronous fan-out
-    # async def broadcast(
-    #     self,
-    #     room_code: RoomCode,
-    #     message: dict
-    # ):
-    #     room = self.active_connections.get(room_code)
+    async def _sequential_broadcast(
+        self,
+        room_code: RoomCode,
+        message: dict
+    ):
+        room = self.active_connections.get(room_code)
 
-    #     if not room:
-    #         return
+        if not room:
+            return
 
-    #     disconnected_users = {}
-    #     for user_id, connection in list(room.items()):
-    #         try:
-    #             await connection.websocket.send_json(message)
-    #         except Exception:
-    #             disconnected_users[user_id] = connection.websocket
-    #             logger.exception(
-    #                 "Failed to send WebSocket message | room=%s | user=%s",
-    #                 room_code,
-    #                 user_id,
-    #             )
+        disconnected_users = {}
+        for user_id, connection in list(room.items()):
+            try:
+                await connection.websocket.send_json(message)
+            except Exception:
+                disconnected_users[user_id] = connection.websocket
+                logger.exception(
+                    "Failed to send WebSocket message | room=%s | user=%s",
+                    room_code,
+                    user_id,
+                )
 
-    #     for user_id, websocket in disconnected_users.items():
-    #         self.disconnect(
-    #             room_code,
-    #             user_id,
-    #             active_websocket=websocket
-    #         )
+        for user_id, websocket in disconnected_users.items():
+            self.disconnect(
+                room_code,
+                user_id,
+                active_websocket=websocket
+            )
 
     #  Concurrent Asynchronous Fan-out
     async def _send_to_connection(
