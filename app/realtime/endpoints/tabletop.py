@@ -6,7 +6,8 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.room_schema import RoomCode
-from app.realtime.connection.manager import manager
+# from app.realtime.connection.manager import manager
+from app.realtime.connection.fifo_manager import manager
 from app.services.auth_service import (
     get_current_user_ws_id
 )
@@ -185,7 +186,8 @@ async def tabletop_socket(
             )
 
     finally:
-        was_active = manager.disconnect(
+        #  await somente para fifo manager
+        was_active = await manager.disconnect(
             room_code=room_code,
             user_id=user_id,
             active_websocket=websocket
